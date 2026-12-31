@@ -23,6 +23,7 @@ nav button.on{background:var(--go);color:#06251f}
 .card{background:var(--panel);border-radius:10px;padding:12px;margin:8px 0;border-left:6px solid var(--warn);white-space:pre-wrap}
 .card.bad{border-color:var(--bad)}
 p{color:var(--mute)}
+#big{position:fixed;inset:0;z-index:5;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center}#big[hidden]{display:none}#big b{font-size:min(36vw,40vh)}#big b+span+b{font-size:min(16vw,16vh)}
 </style>
 </head>
 <body>
@@ -32,6 +33,7 @@ p{color:var(--mute)}
 <video id="video" playsinline muted autoplay></video>
 <p id="camstate">Kamera startet … Falls hier nichts passiert, öffne die App über den https-Link.</p>
 <div class="v">Tempo (GPS)<b id="gps">–</b></div>
+<label><input type="checkbox" id="sound" checked style="width:auto"> <span>Ton aufnehmen</span></label>
 <button class="main" id="rec">Aufnahme starten</button>
 <input id="limit" type="number" inputmode="numeric" placeholder="Sprachwarnung ab km/h">
 <button id="keep">Clip sichern</button>
@@ -66,6 +68,9 @@ p{color:var(--mute)}
 <div class="v">Kühlwasser °C<b id="0105">–</b></div>
 <div class="v">Spannung V<b id="0142">–</b></div>
 <div class="v">Tank %<b id="012F">–</b></div>
+<div class="v">Ansaugluft °C<b id="010F">–</b></div>
+<div class="v">Motorlast %<b id="0104">–</b></div>
+<div class="v">Gaspedal/Klappe %<b id="0111">–</b></div>
 </div>
 <button id="dtc">Fehlercodes lesen</button>
 <div id="codes"></div>
@@ -73,22 +78,129 @@ p{color:var(--mute)}
 <div id="expl"></div>
 </section>
 
+<section id="more">
+<h2>Mehr</h2>
+<select id="lang" aria-label="Sprache"><option value="de">Deutsch</option><option value="tr">Türkçe</option></select>
+<button class="main" id="drive">Fahrmodus</button>
+<button id="sos">Notfall</button>
+<div id="sosbox" hidden><div class="card bad" id="pos">–</div><a class="btn main" href="tel:112">112 anrufen</a></div>
+<h2>Parkplatz</h2>
+<button id="park">Standort merken</button>
+<a class="btn" id="parklink" target="_blank" hidden>Parkplatz in Karten öffnen</a>
+<h2>Service</h2>
+<label>Ölwechsel am<input type="date" id="s_oil"></label>
+<label>TÜV am<input type="date" id="s_tuv"></label>
+<label>Reifenwechsel am<input type="date" id="s_tire"></label>
+<label>Kilometerstand<input type="number" id="s_km"></label>
+<label>Ölwechsel bei km<input type="number" id="s_oilkm"></label>
+<div class="card" id="due"></div>
+<h2>Tankbuch</h2>
+<p>Immer volltanken, sonst stimmt der Verbrauch nicht.</p>
+<input id="f_km" type="number" inputmode="numeric" placeholder="Kilometerstand">
+<input id="f_l" type="number" inputmode="decimal" placeholder="Liter">
+<input id="f_eur" type="number" inputmode="decimal" placeholder="Preis in Euro">
+<button id="f_add">Eintragen</button>
+<div class="card" id="fuel"></div>
+</section>
+<div id="big" hidden><b id="bspeed">–</b><span>km/h</span><b id="brpm">–</b><span>U/min</span></div>
+
 <nav>
 <button data-t="cam" class="on">Dashcam</button>
 <button data-t="lamp">Warnleuchte</button>
 <button data-t="obd">Fahrzeug</button>
+<button data-t="more">Mehr</button>
 </nav>
 
 <script>
 const $=id=>document.getElementById(id);
-const say=t=>{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='de-DE';speechSynthesis.speak(u)};
+const store=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage.getItem(k));localStorage.setItem(k,JSON.stringify(v))}catch{return null}};
+const LANG=store('lang')||'de';
+const TR=`Ton aufnehmen|Sesi kaydet
+Kein Mikrofon, Aufnahme läuft ohne Ton.|Mikrofon yok, kayıt sessiz devam ediyor.
+Dashcam|Araç kamerası
+Tempo (GPS)|Hız (GPS)
+Aufnahme starten|Kaydı başlat
+Aufnahme stoppen|Kaydı durdur
+Clip sichern|Klibi koru
+Clip gesichert|Klip korundu
+Stoß erkannt, Clip gesichert|Darbe algılandı, klip korundu
+Zu schnell|Çok hızlısın
+Sprachwarnung ab km/h|Sesli uyarı hızı (km/s)
+Die App muss offen und sichtbar bleiben. Clips vor dem Schließen speichern.|Uygulama açık ve görünür kalmalı. Kapatmadan önce klipleri kaydet.
+Fahrtenbuch|Sürüş defteri
+Noch keine Fahrten.|Henüz sürüş yok.
+Als CSV exportieren|CSV olarak dışa aktar
+Warnleuchte|İkaz lambası
+Warnleuchte erkennen|İkaz lambasını tanı
+Nur im Stand benutzen.|Sadece araç dururken kullan.
+Tacho fotografieren|Gösterge panelini çek
+Oder selbst auswählen|Veya kendin seç
+Symbol wählen …|Sembol seç …
+Öldruck (rote Ölkanne)|Yağ basıncı (kırmızı yağdanlık)
+Kühlwasser (rotes Thermometer)|Soğutma suyu (kırmızı termometre)
+Batterie / Ladekontrolle (rot)|Akü / şarj (kırmızı)
+Bremse (rotes Ausrufezeichen)|Fren (kırmızı ünlem)
+Motorkontrolle (gelber Motor)|Motor arıza lambası (sarı)
+Reifendruck (gelb)|Lastik basıncı (sarı)
+ABS (gelb)|ABS (sarı)
+Airbag (rot)|Hava yastığı (kırmızı)
+Sofort sicher anhalten und Motor aus. Ölstand prüfen, Werkstatt oder Pannendienst.|Hemen güvenli şekilde dur, motoru kapat. Yağ seviyesini kontrol et, servis veya yol yardımı çağır.
+Anhalten, Motor abkühlen lassen. Deckel nicht heiß öffnen.|Dur, motorun soğumasını bekle. Sıcakken kapağı açma.
+Lichtmaschine lädt evtl. nicht. Bald sicher anhalten und prüfen lassen.|Şarj olmuyor olabilir. En kısa sürede güvenli yerde dur ve kontrol ettir.
+Handbremse prüfen. Leuchtet es weiter: nicht weiterfahren, Pannendienst.|El frenini kontrol et. Yanmaya devam ederse sürme, yol yardımı çağır.
+Sanft fahren, Fehlercode lesen, Werkstatt. Blinkt sie: Motor schonen und anhalten.|Sakin sür, arıza kodunu oku, servise git. Yanıp sönüyorsa dur.
+Reifen prüfen und Luftdruck korrigieren.|Lastikleri kontrol et, havayı ayarla.
+ABS evtl. ohne Funktion. Vorsichtig zur Werkstatt.|ABS çalışmıyor olabilir. Dikkatlice servise git.
+Airbagsystem gestört. Zeitnah in die Werkstatt.|Hava yastığı sistemi arızalı. Kısa sürede servise git.
+Fahrzeug|Araç
+Fahrzeugdaten|Araç verileri
+OBD2-Adapter verbinden|OBD2 adaptörünü bağla
+Ohne Adapter nutzen|Adaptörsüz kullan
+Drehzahl|Devir
+Kühlwasser °C|Su sıcaklığı °C
+Spannung V|Voltaj V
+Tank %|Yakıt %
+Ansaugluft °C|Emme havası °C
+Motorlast %|Motor yükü %
+Gaspedal/Klappe %|Gaz kelebeği %
+Fehlercodes lesen|Arıza kodlarını oku
+Codes mit KI erklären|Kodları yapay zekâ ile açıkla
+Keine Motor-Fehlercodes gespeichert.|Kayıtlı motor arıza kodu yok.
+Zuerst den Adapter verbinden.|Önce adaptörü bağla.
+Achtung, Kühlwasser zu heiß|Dikkat, motor suyu çok sıcak
+Achtung, Batteriespannung niedrig|Dikkat, akü voltajı düşük
+Mehr|Diğer
+Fahrmodus|Sürüş modu
+Notfall|Acil durum
+112 anrufen|112'yi ara
+Parkplatz|Park yeri
+Standort merken|Konumu kaydet
+Parkplatz in Karten öffnen|Park yerini haritada aç
+Ölwechsel am|Yağ değişimi tarihi
+TÜV am|Muayene (TÜV) tarihi
+Reifenwechsel am|Lastik değişimi tarihi
+Kilometerstand|Kilometre
+Ölwechsel bei km|Yağ değişimi km
+Tankbuch|Yakıt defteri
+Immer volltanken, sonst stimmt der Verbrauch nicht.|Hep depoyu doldur, yoksa tüketim yanlış çıkar.
+Liter|Litre
+Preis in Euro|Tutar (Euro)
+Eintragen|Ekle`;
+const D=new Map(TR.split('\n').map(l=>l.split('|')));
+const T=t=>LANG==='tr'?D.get(t)??t:t;
+function translate(n){
+  if(n.nodeType===3){const k=n.nodeValue.trim();if(D.has(k))n.nodeValue=D.get(k);return}
+  if(n.placeholder)n.placeholder=T(n.placeholder);
+  n.childNodes.forEach(translate);
+}
+const say=t=>{t=T(t);speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang=LANG==='tr'?'tr-TR':'de-DE';speechSynthesis.speak(u)};
 const show=id=>{document.querySelectorAll('section,nav button').forEach(e=>e.classList.toggle('on',e.id===id||e.dataset.t===id))};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
 $('skip').onclick=()=>show('cam');
 
 /* Dashcam: 1-Minuten-Clips, die letzten 10 bleiben */
 let stream,recorder,recording=false,timer,lock,lastWarn=0,watch;
-let out,keep=false,trip,last;
+let mic,out,keep=false,trip,last;
 const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
 function draw(){
   if(!recording)return;
@@ -145,12 +257,16 @@ const autoCam=()=>startCam().then(()=>$('camstate').textContent='').catch(camErr
 autoCam();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!recording)autoCam()});
 $('rec').onclick=async()=>{
-  if(recording){recording=false;clearTimeout(timer);recorder.stop();navigator.geolocation.clearWatch(watch);lock?.release();removeEventListener('devicemotion',motion);endTrip();$('rec').textContent='Aufnahme starten';return}
+  if(recording){recording=false;clearTimeout(timer);recorder.stop();navigator.geolocation.clearWatch(watch);lock?.release();removeEventListener('devicemotion',motion);endTrip();const m=mic;mic=null;if(m)setTimeout(()=>{out.removeTrack(m);m.stop()},500);$('rec').textContent='Aufnahme starten';return}
   try{
     await window.DeviceMotionEvent?.requestPermission?.().catch(()=>{});
     await startCam();$('camstate').textContent='';recording=true;trip={start:Date.now(),km:0,max:0};last=null;addEventListener('devicemotion',motion);
     out=canvas.captureStream?(draw(),canvas.captureStream(30)):stream;
     if(out!==stream){canvas.width=$('video').videoWidth;canvas.height=$('video').videoHeight}
+    if($('sound').checked){
+      try{mic=(await navigator.mediaDevices.getUserMedia({audio:true})).getAudioTracks()[0];out.addTrack(mic)}
+      catch{$('camstate').textContent='Kein Mikrofon, Aufnahme läuft ohne Ton.'}
+    }
     segment();$('rec').textContent='Aufnahme stoppen';
     lock=await navigator.wakeLock?.request('screen').catch(()=>null);
     watch=navigator.geolocation.watchPosition(p=>{
@@ -188,6 +304,7 @@ $('prov').onchange=()=>{try{localStorage.setItem('prov',$('prov').value)}catch{}
 $('key').onchange=()=>{try{localStorage.setItem(slot(),$('key').value.trim())}catch{}};
 const PROMPT='Skoda-Tacho. Welche Warnleuchten sind an? Antworte kurz auf Deutsch ohne Markdown: Name, Bedeutung, ob man weiterfahren darf. Wenn unsicher, sag es.';
 async function ask(dataUrl,prompt=PROMPT){
+  if(LANG==='tr')prompt=prompt.replace('auf Deutsch','auf Türkisch');
   const key=$('key').value.trim(), oa=$('prov').value==='openai';
   const r=await fetch(oa?'https://api.openai.com/v1/chat/completions':'https://api.anthropic.com/v1/messages',{method:'POST',
     headers:oa?{'content-type':'application/json',authorization:'Bearer '+key}:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
@@ -223,7 +340,7 @@ function cmd(c){
   }));
   queue=run.catch(()=>{});return run;
 }
-const FN={'010C':(a,b)=>Math.round((a*256+b)/4),'010D':a=>a,'0105':a=>a-40,'0142':(a,b)=>((a*256+b)/1000).toFixed(1),'012F':a=>Math.round(a*100/255)};
+const FN={'010F':a=>a-40,'0104':a=>Math.round(a*100/255),'0111':a=>Math.round(a*100/255),'010C':(a,b)=>Math.round((a*256+b)/4),'010D':a=>a,'0105':a=>a-40,'0142':(a,b)=>((a*256+b)/1000).toFixed(1),'012F':a=>Math.round(a*100/255)};
 async function poll(){
   while(polling){
     for(const pid in FN){
@@ -283,6 +400,38 @@ $('explain').onclick=async()=>{
   try{card(box,await ask(null,'Skoda Octavia. Erkläre diese OBD2-Codes kurz auf Deutsch ohne Markdown, mit Dringlichkeit: '+found.join(', ')))}
   catch(e){card(box,'Erklärung nicht möglich (Internet und Schlüssel prüfen): '+e.message,1)}
 };
+$('lang').value=LANG;
+$('lang').onchange=()=>{if(!recording||confirm('Aufnahme und ungespeicherte Clips gehen verloren. Trotzdem wechseln?')){store('lang',$('lang').value);location.reload()}else $('lang').value=LANG};
+const here=ok=>navigator.geolocation.getCurrentPosition(p=>ok(p.coords),()=>alert('Kein GPS'),{enableHighAccuracy:true,timeout:15000});
+$('sos').onclick=()=>{$('sosbox').hidden=false;here(c=>$('pos').textContent=c.latitude.toFixed(5)+', '+c.longitude.toFixed(5)+' (±'+Math.round(c.accuracy)+' m)')};
+function showPark(){const p=store('park');if(p){$('parklink').href='https://maps.apple.com/?q='+p;$('parklink').hidden=false}}
+$('park').onclick=()=>here(c=>{store('park',c.latitude+','+c.longitude);showPark()});
+let bigWatch;
+$('drive').onclick=()=>{$('big').hidden=false;bigWatch=navigator.geolocation.watchPosition(p=>{if(p.coords.speed!=null)$('bspeed').textContent=Math.round(p.coords.speed*3.6)},null,{enableHighAccuracy:true});navigator.wakeLock?.request('screen').catch(()=>{})};
+$('big').onclick=()=>{$('big').hidden=true;navigator.geolocation.clearWatch(bigWatch)};
+setInterval(()=>$('brpm').textContent=polling?$('010C').textContent:'–',500);
+const SV=['s_oil','s_tuv','s_tire','s_km','s_oilkm'];
+function due(){
+  const tr=LANG==='tr',names=tr?['Yağ','Muayene','Lastik']:['Ölwechsel','TÜV','Reifen'];
+  const a=SV.slice(0,3).map((id,i)=>{if(!$(id).value)return'';const d=Math.ceil((new Date($(id).value)-Date.now())/864e5);return names[i]+': '+(d<0?(tr?'gecikti':'überfällig'):d+(tr?' gün':' Tage'))}).filter(Boolean);
+  if($('s_oilkm').value&&$('s_km').value)a.push(names[0]+': '+($('s_oilkm').value-$('s_km').value)+' km');
+  $('due').textContent=a.join('\n')||'–';
+}
+SV.forEach(id=>{$(id).value=store(id)||'';$(id).onchange=()=>{store(id,$(id).value);due()}});
+function showFuel(){
+  const f=store('fuel')||[];
+  $('fuel').textContent=f.slice(-5).reverse().map((e,i)=>{const prev=f[f.length-2-i],d=prev?e.km-prev.km:0;return e.km+' km, '+e.l+' l, '+e.eur+' €'+(d>0?', '+(e.l/d*100).toFixed(1)+' l/100 km':'')}).join('\n')||'–';
+}
+$('f_add').onclick=()=>{
+  const e={km:+$('f_km').value,l:+$('f_l').value,eur:+$('f_eur').value},f=store('fuel')||[];
+  if(!(e.km>0&&e.l>0)||f.length&&e.km<=f[f.length-1].km)return alert(LANG==='tr'?'Kilometre ve litreyi kontrol et.':'Bitte Kilometerstand und Liter prüfen.');
+  store('fuel',[...f,e]);['f_km','f_l','f_eur'].forEach(i=>$(i).value='');showFuel();
+};
+showPark();due();showFuel();
+if(LANG==='tr'){
+  translate(document.body);
+  new MutationObserver(m=>m.forEach(x=>x.addedNodes.forEach(translate))).observe(document.body,{childList:true,subtree:true});
+}
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 </body>
