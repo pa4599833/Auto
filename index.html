@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Car Assistant</title>
+<style>
+:root{--bg:#10202b;--panel:#1b3342;--text:#eef5f7;--mute:#9db5c1;--go:#4fd1c5;--warn:#ffb020;--bad:#ff5d52}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px system-ui,sans-serif;padding:env(safe-area-inset-top) 12px 90px}
+h2{font-size:20px}
+section{display:none}section.on{display:block}
+button,.btn,input,select{font:inherit;border:0;border-radius:10px;padding:13px;width:100%;margin:6px 0;background:var(--panel);color:var(--text)}
+button,.btn{display:block;text-align:center;font-weight:600}
+.main{background:var(--go);color:#06251f}
+video,img{width:100%;border-radius:12px;background:#000}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:4px;padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:var(--bg)}
+nav button.on{background:var(--go);color:#06251f}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.v{background:var(--panel);border-radius:12px;padding:12px}
+.v b{display:block;font-size:38px;font-variant-numeric:tabular-nums}
+.card{background:var(--panel);border-radius:10px;padding:12px;margin:8px 0;border-left:6px solid var(--warn);white-space:pre-wrap}
+.card.bad{border-color:var(--bad)}
+p{color:var(--mute)}
+</style>
+</head>
+<body>
+
+<section id="cam" class="on">
+<h2>Dashcam</h2>
+<video id="video" playsinline muted autoplay></video>
+<p id="camstate">Kamera startet … Falls hier nichts passiert, öffne die App über den https-Link.</p>
+<div class="v">Tempo (GPS)<b id="gps">–</b></div>
+<button class="main" id="rec">Aufnahme starten</button>
+<input id="limit" type="number" inputmode="numeric" placeholder="Sprachwarnung ab km/h">
+<button id="keep">Clip sichern</button>
+<div id="clips"></div>
+<h2>Fahrtenbuch</h2>
+<div id="log"></div>
+<button id="csv">Als CSV exportieren</button>
+<p>Die App muss offen und sichtbar bleiben. Clips vor dem Schließen speichern.</p>
+</section>
+
+<section id="lamp">
+<h2>Warnleuchte erkennen</h2>
+<p>Nur im Stand benutzen.</p>
+<label class="btn main">Tacho fotografieren<input id="photo" type="file" accept="image/*" capture="environment" hidden></label>
+<img id="preview" hidden alt="Dein Foto">
+<div id="ai"></div>
+<select id="prov" aria-label="KI-Anbieter"><option value="claude">Claude (Anthropic)</option><option value="openai">ChatGPT (OpenAI)</option></select>
+<input id="key" type="password">
+<h2>Oder selbst auswählen</h2>
+<select id="list"></select>
+<div id="info"></div>
+</section>
+
+<section id="obd">
+<h2>Fahrzeugdaten</h2>
+<button class="main" id="connect">OBD2-Adapter verbinden</button>
+<button id="skip">Ohne Adapter nutzen</button>
+<p id="status">Nicht verbunden. Du brauchst einen Bluetooth-LE-Adapter (ELM327).</p>
+<div class="grid">
+<div class="v">Drehzahl<b id="010C">–</b></div>
+<div class="v">km/h<b id="010D">–</b></div>
+<div class="v">Kühlwasser °C<b id="0105">–</b></div>
+<div class="v">Spannung V<b id="0142">–</b></div>
+<div class="v">Tank %<b id="012F">–</b></div>
+</div>
+<button id="dtc">Fehlercodes lesen</button>
+<div id="codes"></div>
+<button id="explain">Codes mit KI erklären</button>
+<div id="expl"></div>
+</section>
+
+<nav>
+<button data-t="cam" class="on">Dashcam</button>
+<button data-t="lamp">Warnleuchte</button>
+<button data-t="obd">Fahrzeug</button>
+</nav>
+
+<script>
+const $=id=>document.getElementById(id);
+const say=t=>{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='de-DE';speechSynthesis.speak(u)};
+const show=id=>{document.querySelectorAll('section,nav button').forEach(e=>e.classList.toggle('on',e.id===id||e.dataset.t===id))};
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
+$('skip').onclick=()=>show('cam');
+
+/* Dashcam: 1-Minuten-Clips, die letzten 10 bleiben */
+let stream,recorder,recording=false,timer,lock,lastWarn=0,watch;
+let out,keep=false,trip,last;
+const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+function draw(){
+  if(!recording)return;
+  const v=$('video');
+  if(v.videoWidth){
+    if(canvas.width!==v.videoWidth){canvas.width=v.videoWidth;canvas.height=v.videoHeight}
+    ctx.drawImage(v,0,0);
+    const h=Math.round(canvas.width/32),t=new Date().toLocaleString('de-DE')+'   '+$('gps').textContent+(polling?'   '+$('010C').textContent+' U/min':'');
+    ctx.fillStyle='rgba(0,0,0,.55)';ctx.fillRect(0,canvas.height-h*1.8,canvas.width,h*1.8);
+    ctx.fillStyle='#fff';ctx.font=h+'px system-ui';ctx.fillText(t,h/2,canvas.height-h*.6);
+  }
+  requestAnimationFrame(draw);
+}
+function segment(){
+  const parts=[];keep=false;
+  recorder=new MediaRecorder(out);
+  recorder.ondataavailable=e=>parts.push(e.data);
+  recorder.onstop=()=>{
+    const type=recorder.mimeType, blob=new Blob(parts,{type});
+    const a=document.createElement('a');
+    const saved=keep;a.className='btn'+(saved?' main':'');a.dataset.keep=saved?1:'';a.href=URL.createObjectURL(blob);
+    a.download='fahrt-'+Date.now()+(type.includes('mp4')?'.mp4':'.webm');
+    a.textContent=(saved?'Gesichert: ':'')+'Clip speichern ('+new Date().toLocaleTimeString('de-DE')+')';
+    $('clips').prepend(a);
+    const free=()=>[...$('clips').children].filter(c=>!c.dataset.keep);
+    while(free().length>10){const old=free().pop();URL.revokeObjectURL(old.href);old.remove()}
+    if(recording)segment();
+  };
+  recorder.start();
+  timer=setTimeout(()=>recorder.stop(),60000);
+}
+$('keep').onclick=()=>{if(recording){keep=true;say('Clip gesichert')}};
+function motion(e){const a=e.acceleration;if(recording&&!keep&&a&&Math.hypot(a.x||0,a.y||0,a.z||0)>15){keep=true;say('Stoß erkannt, Clip gesichert')}}
+const dist=(a,b)=>{const r=Math.PI/180,x=(b.longitude-a.longitude)*r*Math.cos((a.latitude+b.latitude)*r/2),y=(b.latitude-a.latitude)*r;return Math.hypot(x,y)*6371};
+const readLog=()=>{try{return JSON.parse(localStorage.getItem('log'))||[]}catch{return []}};
+const rows=()=>readLog().map(t=>[t.d,t.min+' min',t.km+' km','max. '+t.max+' km/h']);
+function showLog(){$('log').textContent=rows().slice(0,5).map(r=>r.join(', ')).join(' | ')||'Noch keine Fahrten.'}
+showLog();
+$('csv').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeffDatum;Dauer;Strecke;Höchsttempo\n'+rows().map(r=>r.map(x=>x.replace(',','')).join(';')).join('\n')],{type:'text/csv'}));a.download='fahrtenbuch.csv';a.click()};
+function endTrip(){
+  const t={d:new Date(trip.start).toLocaleString('de-DE'),min:Math.round((Date.now()-trip.start)/60000),km:trip.km.toFixed(1),max:trip.max};
+  try{localStorage.setItem('log',JSON.stringify([t,...readLog()].slice(0,200)))}catch{}
+  showLog();
+}
+async function startCam(){
+  if(stream?.getVideoTracks()[0]?.readyState==='live')return $('video').play();
+  if(!navigator.mediaDevices)throw Error('Bitte die Seite über den https-Link öffnen, nicht als Datei.');
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+  $('video').srcObject=stream;
+  await $('video').play();
+}
+const camError=e=>$('camstate').textContent='Kamera nicht verfügbar: '+e.message;
+const autoCam=()=>startCam().then(()=>$('camstate').textContent='').catch(camError);
+autoCam();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!recording)autoCam()});
+$('rec').onclick=async()=>{
+  if(recording){recording=false;clearTimeout(timer);recorder.stop();navigator.geolocation.clearWatch(watch);lock?.release();removeEventListener('devicemotion',motion);endTrip();$('rec').textContent='Aufnahme starten';return}
+  try{
+    await window.DeviceMotionEvent?.requestPermission?.().catch(()=>{});
+    await startCam();$('camstate').textContent='';recording=true;trip={start:Date.now(),km:0,max:0};last=null;addEventListener('devicemotion',motion);
+    out=canvas.captureStream?(draw(),canvas.captureStream(30)):stream;
+    if(out!==stream){canvas.width=$('video').videoWidth;canvas.height=$('video').videoHeight}
+    segment();$('rec').textContent='Aufnahme stoppen';
+    lock=await navigator.wakeLock?.request('screen').catch(()=>null);
+    watch=navigator.geolocation.watchPosition(p=>{
+      if(p.coords.speed==null)return;
+      const v=Math.round(p.coords.speed*3.6),c=p.coords;
+      if(c.accuracy<50){if(last&&v>3)trip.km+=dist(last,c);last=c;trip.max=Math.max(trip.max,v)}
+      $('gps').textContent=v+' km/h';
+      if(+$('limit').value&&v>+$('limit').value&&Date.now()-lastWarn>15000){lastWarn=Date.now();say('Zu schnell')}
+    },()=>$('gps').textContent='Kein GPS',{enableHighAccuracy:true});
+  }catch(e){alert('Kamera nicht verfügbar: '+e.message)}
+};
+
+/* Warnleuchten */
+const L=[
+['Symbol wählen …',''],
+['Öldruck (rote Ölkanne)','Sofort sicher anhalten und Motor aus. Ölstand prüfen, Werkstatt oder Pannendienst.',1],
+['Kühlwasser (rotes Thermometer)','Anhalten, Motor abkühlen lassen. Deckel nicht heiß öffnen.',1],
+['Batterie / Ladekontrolle (rot)','Lichtmaschine lädt evtl. nicht. Bald sicher anhalten und prüfen lassen.',1],
+['Bremse (rotes Ausrufezeichen)','Handbremse prüfen. Leuchtet es weiter: nicht weiterfahren, Pannendienst.',1],
+['Motorkontrolle (gelber Motor)','Sanft fahren, Fehlercode lesen, Werkstatt. Blinkt sie: Motor schonen und anhalten.'],
+['Reifendruck (gelb)','Reifen prüfen und Luftdruck korrigieren.'],
+['ABS (gelb)','ABS evtl. ohne Funktion. Vorsichtig zur Werkstatt.'],
+['Airbag (rot)','Airbagsystem gestört. Zeitnah in die Werkstatt.',1]];
+L.forEach((l,i)=>$('list').add(new Option(l[0],i)));
+function card(box,text,bad){const d=document.createElement('div');d.className='card'+(bad?' bad':'');d.textContent=text;box.replaceChildren(d)}
+$('list').onchange=()=>{const l=L[$('list').value];if(l[1]){card($('info'),l[1],l[2]);say(l[1])}};
+const slot=()=>$('prov').value==='openai'?'key-openai':'key';
+function loadKey(){
+  $('key').placeholder=$('prov').value==='openai'?'OpenAI-API-Schlüssel':'Anthropic-API-Schlüssel';
+  try{$('key').value=localStorage.getItem(slot())||''}catch{$('key').value=''}
+}
+try{$('prov').value=localStorage.getItem('prov')||'claude'}catch{}
+loadKey();
+$('prov').onchange=()=>{try{localStorage.setItem('prov',$('prov').value)}catch{};loadKey()};
+$('key').onchange=()=>{try{localStorage.setItem(slot(),$('key').value.trim())}catch{}};
+const PROMPT='Skoda-Tacho. Welche Warnleuchten sind an? Antworte kurz auf Deutsch ohne Markdown: Name, Bedeutung, ob man weiterfahren darf. Wenn unsicher, sag es.';
+async function ask(dataUrl,prompt=PROMPT){
+  const key=$('key').value.trim(), oa=$('prov').value==='openai';
+  const r=await fetch(oa?'https://api.openai.com/v1/chat/completions':'https://api.anthropic.com/v1/messages',{method:'POST',
+    headers:oa?{'content-type':'application/json',authorization:'Bearer '+key}:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+    body:JSON.stringify(oa?{model:'gpt-6.2-sol',max_completion_tokens:4000,messages:[{role:'user',content:[{type:'text',text:prompt},...(dataUrl?[{type:'image_url',image_url:{url:dataUrl}}]:[])]}]}
+    :{model:'claude-sonnet-5-6',max_tokens:4000,messages:[{role:'user',content:[...(dataUrl?[{type:'image',source:{type:'base64',media_type:'image/jpeg',data:dataUrl.split(',')[1]}}]:[]),{type:'text',text:prompt}]}]})});
+  const j=await r.json();
+  if(!r.ok)throw Error(j.error?.message||r.status);
+  return oa?j.choices[0].message.content:j.content.filter(b=>b.type==='text').map(b=>b.text).join('\n');
+}
+$('photo').onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;
+  const img=$('preview');img.src=URL.createObjectURL(file);img.hidden=false;
+  await img.decode();
+  if(!$('key').value)return card($('ai'),'Ohne API-Schlüssel gibt es keine automatische Erkennung. Wähle das Symbol unten aus.');
+  const s=Math.min(1,1200/Math.max(img.naturalWidth,img.naturalHeight)),c=document.createElement('canvas');
+  c.width=img.naturalWidth*s;c.height=img.naturalHeight*s;c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+  card($('ai'),'Foto wird geprüft …');
+  try{
+    card($('ai'),await ask(c.toDataURL('image/jpeg',.85)));
+  }catch(err){card($('ai'),'Erkennung fehlgeschlagen: '+err.message,1)}
+  e.target.value='';
+};
+
+/* OBD2 über Bluetooth LE */
+const SERVICES=[0xfff0,0xffe0,0x18f0,'e7810a71-73ae-499d-8c15-faa9aef0c3f2'];
+let tx,buf='',done,found=[],lastObd=0,queue=Promise.resolve(),polling;
+function cmd(c){
+  const run=queue.then(()=>new Promise((ok,no)=>{
+    buf='';const t=setTimeout(()=>no(Error('Keine Antwort')),8000);
+    done=x=>{clearTimeout(t);ok(x)};
+    const data=new TextEncoder().encode(c+'\r');
+    (tx.properties.writeWithoutResponse?tx.writeValueWithoutResponse(data):tx.writeValueWithResponse(data)).catch(no);
+  }));
+  queue=run.catch(()=>{});return run;
+}
+const FN={'010C':(a,b)=>Math.round((a*256+b)/4),'010D':a=>a,'0105':a=>a-40,'0142':(a,b)=>((a*256+b)/1000).toFixed(1),'012F':a=>Math.round(a*100/255)};
+async function poll(){
+  while(polling){
+    for(const pid in FN){
+      try{
+        const r=(await cmd(pid)).replace(/ /g,''),i=r.indexOf('41'+pid.slice(2));
+        if(i>=0){const h=r.slice(i+4).match(/^(?:[0-9A-F]{2})+/)?.[0].match(/../g).map(x=>parseInt(x,16));if(h)$(pid).textContent=FN[pid](...h)}
+      }catch{}
+    }
+    if(Date.now()-lastObd>60000){
+      const t=+$('0105').textContent,u=+$('0142').textContent,msg=t>110?'Achtung, Kühlwasser zu heiß':(u>0&&u<11.8?'Achtung, Batteriespannung niedrig':'');
+      if(msg){lastObd=Date.now();say(msg)}
+    }
+    await new Promise(r=>setTimeout(r,300));
+  }
+}
+$('connect').onclick=async()=>{
+  const st=t=>$('status').textContent=t;
+  if(!navigator.bluetooth)return st('Dieser Browser kann kein Bluetooth. iPhone: App „Bluefy“ benutzen. Android: Chrome.');
+  try{
+    const dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SERVICES});
+    st('Verbinde …');
+    const gatt=await dev.gatt.connect();
+    let rx;tx=null;
+    for(const s of await gatt.getPrimaryServices()){
+      const cs=await s.getCharacteristics();
+      const n=cs.find(c=>c.properties.notify||c.properties.indicate),w=cs.find(c=>c.properties.write||c.properties.writeWithoutResponse);
+      if(n&&w){rx=n;tx=w;break}
+    }
+    if(!tx)throw Error('Adapter wird nicht unterstützt');
+    await rx.startNotifications();
+    rx.addEventListener('characteristicvaluechanged',e=>{buf+=new TextDecoder().decode(e.target.value);if(buf.includes('>'))done?.(buf.replace('>',''))});
+    for(const c of ['ATZ','ATE0','ATL0','ATH0','ATSP0','0100'])await cmd(c);
+    dev.addEventListener('gattserverdisconnected',()=>{polling=false;st('Verbindung getrennt.')},{once:true});
+    st('Verbunden mit '+(dev.name||'Adapter'));polling=true;poll();
+  }catch(e){st('Verbindung fehlgeschlagen: '+e.message)}
+};
+$('dtc').onclick=async()=>{
+  if(!polling)return card($('codes'),'Zuerst den Adapter verbinden.');
+  try{
+    const raw=(await cmd('03')).replace(/ /g,'').split(/[\r\n]+/).filter(Boolean);
+    const multi=raw.some(l=>/^\d:/.test(l));
+    const msgs=multi?[raw.filter(l=>/^\d:/.test(l)).map(l=>l.slice(2)).join('')]:raw;
+    const codes=[];let answered=false;
+    for(const m of msgs){
+      if(!m.startsWith('43'))continue;answered=true;
+      const n=parseInt(m.substr(2,2),16);
+      for(let i=0;i<n;i++){const h=m.substr(4+i*4,4);if(h.length===4)codes.push('PCBU'[parseInt(h[0],16)>>2]+(parseInt(h[0],16)&3)+h.slice(1))}
+    }
+    found=codes;card($('codes'),!answered?'Keine gültige Antwort vom Auto.':codes.length?codes.join(', '):'Keine Motor-Fehlercodes gespeichert.',codes.length);
+  }catch(e){card($('codes'),e.message,1)}
+};
+$('explain').onclick=async()=>{
+  const box=$('expl');
+  if(!found.length)return card(box,'Zuerst Fehlercodes lesen. Ohne Codes gibt es nichts zu erklären.');
+  if(!$('key').value)return card(box,'Trage unter „Warnleuchte“ einen API-Schlüssel ein.');
+  card(box,'Wird erklärt …');
+  try{card(box,await ask(null,'Skoda Octavia. Erkläre diese OBD2-Codes kurz auf Deutsch ohne Markdown, mit Dringlichkeit: '+found.join(', ')))}
+  catch(e){card(box,'Erklärung nicht möglich (Internet und Schlüssel prüfen): '+e.message,1)}
+};
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
